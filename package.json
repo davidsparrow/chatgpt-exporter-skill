@@ -1,0 +1,13 @@
+{
+  "name": "chatgpt-exporter-skill",
+  "version": "1.0.0",
+  "description": "Cross-agent skill (Claude, Codex, Gemini) for exporting ChatGPT threads as rich offline HTML (including DIL SVG graphics, cards, charts, and photos), Markdown, JSON, or PNG.",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "jszip": "3.9.1"
+  }
+}

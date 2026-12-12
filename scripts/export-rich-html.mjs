@@ -389,10 +389,15 @@ const escapeHtml = s => String(s)
     .replace(/"/g, '&quot;')
 
 const exportDate = new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
-const isDark = meta.htmlTheme === 'dark' || meta.htmlClass.includes('dark')
+const initialTheme = (meta.htmlTheme === 'dark' || meta.htmlClass.includes('dark')) ? 'dark' : 'light'
+const cleanedHtmlClass = meta.htmlClass
+    .split(/\s+/)
+    .filter(c => c && c !== 'dark' && c !== 'light')
+    .concat(initialTheme)
+    .join(' ')
 
 const htmlDoc = `<!DOCTYPE html>
-<html lang="en" class="${escapeHtml(meta.htmlClass)}" data-theme="${escapeHtml(meta.htmlTheme)}" style="${escapeHtml(meta.htmlStyle)}">
+<html lang="en" class="${escapeHtml(cleanedHtmlClass)}" data-theme="${initialTheme}" style="${escapeHtml(meta.htmlStyle)}">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -401,14 +406,22 @@ const htmlDoc = `<!DOCTYPE html>
 ${meta.css}
 </style>
 <style>
-/* Clean standalone layout overrides for offline viewing */
+/* Clean standalone layout & theme toggle overrides for offline viewing */
 html, body {
     height: auto !important;
     min-height: 100% !important;
     overflow: auto !important;
     position: static !important;
-    background: ${isDark ? '#212121' : '#ffffff'} !important;
-    color: ${isDark ? '#ececec' : '#0d0d0d'} !important;
+}
+html[data-theme="dark"], html[data-theme="dark"] body {
+    color-scheme: dark;
+    background: #212121 !important;
+    color: #ececec !important;
+}
+html[data-theme="light"], html[data-theme="light"] body {
+    color-scheme: light;
+    background: #ffffff !important;
+    color: #0d0d0d !important;
 }
 .ce-rich-shell {
     max-width: 840px;
@@ -416,9 +429,18 @@ html, body {
     padding: 32px 24px 96px;
 }
 .ce-rich-header {
-    border-bottom: 1px solid ${isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.1)'};
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
     padding-bottom: 16px;
     margin-bottom: 28px;
+}
+html[data-theme="dark"] .ce-rich-header {
+    border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+html[data-theme="light"] .ce-rich-header {
+    border-bottom: 1px solid rgba(0, 0, 0, 0.1);
 }
 .ce-rich-header h1 {
     font-size: 1.75rem;
@@ -429,6 +451,37 @@ html, body {
 .ce-rich-meta {
     font-size: 0.85rem;
     opacity: 0.65;
+}
+.ce-theme-toggle {
+    position: sticky;
+    top: 16px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 14px;
+    border-radius: 999px;
+    font-size: 0.85rem;
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+html[data-theme="dark"] .ce-theme-toggle {
+    background: rgba(255, 255, 255, 0.08);
+    color: #ececec;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+}
+html[data-theme="dark"] .ce-theme-toggle:hover {
+    background: rgba(255, 255, 255, 0.15);
+}
+html[data-theme="light"] .ce-theme-toggle {
+    background: rgba(0, 0, 0, 0.05);
+    color: #0d0d0d;
+    border: 1px solid rgba(0, 0, 0, 0.15);
+}
+html[data-theme="light"] .ce-theme-toggle:hover {
+    background: rgba(0, 0, 0, 0.1);
 }
 .ce-rich-turn {
     margin-bottom: 28px;
@@ -442,18 +495,68 @@ html, body {
     max-width: 100%;
     height: auto;
 }
+@media print {
+    .ce-theme-toggle { display: none !important; }
+}
 </style>
 </head>
 <body class="${escapeHtml(meta.bodyClass)}">
 <div class="ce-rich-shell">
     <header class="ce-rich-header">
-        <h1>${escapeHtml(meta.title)}</h1>
-        <div class="ce-rich-meta">Exported ${escapeHtml(exportDate)} &middot; ${meta.capturedCount} turns &middot; ${meta.totalSvgs} SVG graphics &middot; ${meta.totalImgs} images</div>
+        <div>
+            <h1>${escapeHtml(meta.title)}</h1>
+            <div class="ce-rich-meta">Exported ${escapeHtml(exportDate)} &middot; ${meta.capturedCount} turns &middot; ${meta.totalSvgs} SVG graphics &middot; ${meta.totalImgs} images</div>
+        </div>
+        <button type="button" id="ce-theme-toggle" class="ce-theme-toggle" aria-label="Toggle Light/Dark Theme"></button>
     </header>
     <main>
 ${turns.map(t => `        <section class="ce-rich-turn" data-turn-id="${escapeHtml(t.id)}">\n${t.html}\n        </section>`).join('\n')}
     </main>
 </div>
+<script>
+(() => {
+    const root = document.documentElement;
+    const btn = document.getElementById('ce-theme-toggle');
+    const syncSvgColor = (img, theme) => {
+        if (!img.dataset.ceOrigSrc) img.dataset.ceOrigSrc = img.getAttribute('src') || '';
+        const src = img.dataset.ceOrigSrc;
+        const comma = src.indexOf(',');
+        if (comma === -1) return;
+        const prefix = src.slice(0, comma + 1);
+        let svg;
+        try { svg = decodeURIComponent(src.slice(comma + 1)); } catch { return; }
+        const target = theme === 'dark' ? 'rgb(236, 236, 236)' : 'rgb(13, 13, 13)';
+        const updated = svg.replace(/^(<svg\\b[^>]*?\\bstyle="[^"]*?\\bcolor\\s*:\\s*)rgb\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)\\s*\\)/i, (m, head, r, g, b) => {
+            const R = +r, G = +g, B = +b;
+            const neutral = Math.max(R, G, B) - Math.min(R, G, B) <= 25;
+            const lum = 0.299 * R + 0.587 * G + 0.114 * B;
+            if (!neutral) return m;
+            if (theme === 'dark' && lum < 90) return head + target;
+            if (theme === 'light' && lum > 165) return head + target;
+            return m;
+        });
+        img.setAttribute('src', prefix + encodeURIComponent(updated));
+    };
+    const applyTheme = (theme) => {
+        const isDark = theme === 'dark';
+        root.setAttribute('data-theme', theme);
+        root.classList.toggle('dark', isDark);
+        root.classList.toggle('light', !isDark);
+        document.querySelectorAll('main [data-theme]').forEach(el => el.setAttribute('data-theme', theme));
+        document.querySelectorAll('main img[src^="data:image/svg+xml"]').forEach(img => syncSvgColor(img, theme));
+        if (btn) {
+            btn.textContent = isDark ? '☀ Light' : '☾ Dark';
+            btn.setAttribute('aria-pressed', String(isDark));
+        }
+    };
+    applyTheme(root.getAttribute('data-theme') === 'dark' ? 'dark' : 'light');
+    if (btn) {
+        btn.addEventListener('click', () => {
+            applyTheme(root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+        });
+    }
+})();
+</script>
 </body>
 </html>
 `

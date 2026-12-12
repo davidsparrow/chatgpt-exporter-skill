@@ -4,7 +4,7 @@ A portable, cross-agent skill for **Claude Code**, **OpenAI Codex**, and **Gemin
 
 ## Features
 
-- **Rich Offline HTML Export (`scripts/export-rich-html.mjs`)**: Scrolls through ChatGPT's virtualized conversation DOM, waits for every DIL graphic and photo to render, inlines all stylesheets and images as data URLs, and saves a single self-contained `.html` file.
+- **Rich Offline HTML Export (`scripts/export-rich-html.mjs`)**: Scrolls through ChatGPT's virtualized conversation DOM, waits for every DIL graphic and photo to render, inlines all stylesheets and images as data URLs, includes a built-in **Light / Dark theme toggle** (automatically syncing SVG `currentColor` contrast), and saves a single self-contained `.html` file.
 - **Automatic Vector SVG Extraction**: When a thread contains ChatGPT-generated SVG graphics, saves them as standalone editable `.svg` files in `<Title>-graphics/` alongside the HTML.
 - **Additional Formats (`scripts/export.mjs`)**: Bundles `dist/chatgpt.user.js` (from [`pionxzh/chatgpt-exporter`](https://github.com/pionxzh/chatgpt-exporter)) for **Markdown**, **JSON** (OpenAI Official / TavernAI / Ooba), **PNG Screenshot**, and **Export All**.
 - **Thread Search (`scripts/find-thread.mjs`)**: Search your ChatGPT history by title/keyword and open matching conversations automatically.

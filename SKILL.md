@@ -72,7 +72,8 @@ node scripts/eval.mjs -e "return { href: location.href, title: document.title }"
 Captures the live rendered DOM across all virtualized turns, preserving **all**
 ChatGPT-generated DIL (`model_dil_v2`) graphics (`<svg>`, `<box>`, `<card>`,
 `<grid>`, `<Chart>`, `<canvas>`), KaTeX math, stylesheets, and embedded offline
-photos.
+photos, with a built-in **Light / Dark theme toggle** that also adapts inline
+SVG `currentColor` contrast.
 
 ```sh
 node scripts/export-rich-html.mjs [--overwrite] [--out <dir>] [--set-out <dir>] [--extract-svgs | --no-extract-svgs]

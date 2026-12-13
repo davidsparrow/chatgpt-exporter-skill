@@ -70,22 +70,50 @@ const init = await cdp.run(`
     }
     chain.reverse();
 
+    // Group chain into chronological conversation turns (user + all assistant/tool replies,
+    // including image-generation-only tool turns).
     const expectedTurns = [];
     const expectedMap = new Map();
+    let currentTurn = null;
     for (const node of chain) {
         const m = node.message;
-        if (m.author?.role === 'assistant' && m.recipient === 'all') {
-            const parts = m.content?.parts || [];
-            const text = parts.filter(p => typeof p === 'string').join('\\n');
-            const hasAssets = parts.some(p => typeof p === 'object' && p?.asset_pointer);
-            const hasDil = !!m.metadata?.model_dil_v2;
-            if (text.trim().length > 0 || hasAssets || hasDil) {
-                const expectedSvgs = (text.match(/<svg[\\s>]/g) || []).length;
-                const info = { id: node.id, order: expectedTurns.length, expectedSvgs, hasDil };
-                expectedTurns.push(info);
-                expectedMap.set(node.id, info);
+        const role = m.author?.role;
+        if (role === 'system') continue;
+        const parts = m.content?.parts || [];
+        const text = parts.filter(p => typeof p === 'string').join('\\n');
+        const assetIds = parts.filter(p => typeof p === 'object' && p?.asset_pointer).map(p => p.asset_pointer);
+        if (role === 'user') {
+            currentTurn = {
+                id: node.id,
+                order: expectedTurns.length,
+                expectedSvgs: 0,
+                assetSet: new Set(assetIds),
+                hasDil: false,
+            };
+            expectedTurns.push(currentTurn);
+            expectedMap.set(node.id, currentTurn);
+        } else if (role === 'assistant' || role === 'tool') {
+            if (!currentTurn) {
+                currentTurn = {
+                    id: node.id,
+                    order: expectedTurns.length,
+                    expectedSvgs: 0,
+                    assetSet: new Set(),
+                    hasDil: false,
+                };
+                expectedTurns.push(currentTurn);
+            }
+            expectedMap.set(node.id, currentTurn);
+            for (const a of assetIds) currentTurn.assetSet.add(a);
+            if (role === 'assistant' && m.recipient === 'all') {
+                currentTurn.expectedSvgs += (text.match(/<svg[\\s>]/g) || []).length;
+                if (m.metadata?.model_dil_v2) currentTurn.hasDil = true;
             }
         }
+    }
+    for (const t of expectedTurns) {
+        t.expectedAssets = t.assetSet.size;
+        delete t.assetSet;
     }
 
     const findTurnEls = () => [...document.querySelectorAll('[data-talvt-turn-state]')];
@@ -109,8 +137,12 @@ const init = await cdp.run(`
         const src = img.getAttribute('src') || img.src || '';
         if (!src || src.startsWith('data:')) return src;
         if (imgCache.has(src)) return imgCache.get(src);
+        const sameOrigin = src.startsWith('blob:') || src.startsWith('/') || src.startsWith(location.origin);
         try {
-            const resp = await fetch(src, { credentials: 'include', signal: AbortSignal.timeout(4000) });
+            const fetchOpts = sameOrigin
+                ? { credentials: 'include', signal: AbortSignal.timeout(8000) }
+                : { mode: 'cors', credentials: 'omit', signal: AbortSignal.timeout(5000) };
+            const resp = await fetch(src, fetchOpts);
             if (resp.ok) {
                 const blob = await resp.blob();
                 const dataUrl = await new Promise((resolve, reject) => {
@@ -145,12 +177,18 @@ const init = await cdp.run(`
     const captureVisibleTurns = async () => {
         const turns = findTurnEls();
         for (const turn of turns) {
+            const userKeyEl = turn.querySelector('[data-content-search-unit-key$=":0:user"]');
+            const userId = userKeyEl ? userKeyEl.dataset.contentSearchUnitKey.split(':')[0] : null;
             const respEls = [...turn.querySelectorAll('[data-response-body]')];
-            const id = respEls.length ? respEls[respEls.length - 1].dataset.responseBody : null;
-            if (!id) continue;
-            const info = expectedMap.get(id) || { id, order: 999999, expectedSvgs: 0, hasDil: false };
+            const respId = respEls.length ? respEls[respEls.length - 1].dataset.responseBody : null;
+            const info = (userId && expectedMap.get(userId))
+                || (respId && expectedMap.get(respId))
+                || (respEls.map(e => expectedMap.get(e.dataset.responseBody)).find(Boolean))
+                || (userId || respId ? { id: userId || respId, order: 999999, expectedSvgs: 0, expectedAssets: 0, hasDil: false } : null);
+            if (!info) continue;
+            const id = info.id;
             const prev = captured.get(id);
-            if (prev && prev.svgCount >= info.expectedSvgs && prev.complete) continue;
+            if (prev && prev.complete) continue;
 
             if (info.expectedSvgs > 0) {
                 const countNow = () => turn.querySelectorAll('img[src^="data:image/svg"]').length;
@@ -162,19 +200,34 @@ const init = await cdp.run(`
                 }
             }
 
+            if (info.expectedAssets > 0) {
+                const readyAssets = () => [...turn.querySelectorAll('img')]
+                    .filter(i => !i.src.startsWith('data:image/svg') && i.complete && i.naturalWidth >= 100).length;
+                if (readyAssets() < info.expectedAssets) {
+                    const deadline = Date.now() + 4500;
+                    while (Date.now() < deadline && readyAssets() < info.expectedAssets) {
+                        await sleep(200);
+                    }
+                }
+            }
+
             const liveImgs = [...turn.querySelectorAll('img')];
             if (liveImgs.some(i => !i.complete)) {
-                const deadline = Date.now() + 1500;
+                const deadline = Date.now() + 2000;
                 while (Date.now() < deadline && liveImgs.some(i => !i.complete)) {
                     await sleep(150);
                 }
             }
 
             const inlinedSrcs = new Map();
+            const imgDims = new Map();
             const uniqueImgs = [];
             const seenOrig = new Set();
             for (const img of liveImgs) {
                 const orig = img.getAttribute('src') || img.src || '';
+                if (orig && !orig.startsWith('data:image/svg')) {
+                    imgDims.set(orig, { w: img.naturalWidth || 0, h: img.naturalHeight || 0 });
+                }
                 if (orig && !orig.startsWith('data:') && !seenOrig.has(orig)) {
                     seenOrig.add(orig);
                     uniqueImgs.push([orig, img]);
@@ -203,8 +256,10 @@ const init = await cdp.run(`
             });
 
             const svgs = [];
+            const rasterImgs = [];
             let svgCount = 0;
             let imgCount = 0;
+            let loadedAssetCount = 0;
             for (const img of clone.querySelectorAll('img')) {
                 const orig = img.getAttribute('src') || '';
                 if (orig.startsWith('data:image/svg+xml')) {
@@ -212,12 +267,22 @@ const init = await cdp.run(`
                     svgs.push(orig);
                     img.removeAttribute('loading');
                 } else if (inlinedSrcs.has(orig)) {
-                    img.setAttribute('src', inlinedSrcs.get(orig));
+                    const inlined = inlinedSrcs.get(orig);
+                    img.setAttribute('src', inlined);
                     img.removeAttribute('srcset');
                     img.removeAttribute('loading');
                     imgCount++;
+                    const dims = imgDims.get(orig) || { w: 0, h: 0 };
+                    if (dims.w >= 100 || orig.startsWith('blob:')) {
+                        loadedAssetCount++;
+                        if (inlined.startsWith('data:image/')) rasterImgs.push(inlined);
+                    }
                 } else if (orig) {
                     imgCount++;
+                    if (orig.startsWith('data:image/') && orig.length > 8000) {
+                        loadedAssetCount++;
+                        rasterImgs.push(orig);
+                    }
                 }
             }
 
@@ -232,9 +297,11 @@ const init = await cdp.run(`
             }
 
             const html = clone.outerHTML;
-            const complete = svgCount >= info.expectedSvgs;
-            if (!prev || svgCount > prev.svgCount || (svgCount === prev.svgCount && html.length > prev.html.length)) {
-                captured.set(id, { id, order: info.order, html, svgCount, imgCount, complete, svgs });
+            const complete = svgCount >= info.expectedSvgs && loadedAssetCount >= info.expectedAssets;
+            const score = (c) => (c.svgCount * 100) + (c.loadedAssetCount * 1000) + c.html.length / 100000;
+            const candidate = { id, order: info.order, html, svgCount, imgCount, loadedAssetCount, complete, svgs, rasterImgs };
+            if (!prev || score(candidate) > score(prev)) {
+                captured.set(id, candidate);
             }
         }
     };
@@ -375,7 +442,7 @@ const turns = []
 for (let i = 0; i < meta.capturedCount; i++) {
     const t = await cdp.run(`
         const item = window.__ceRichExport.ordered[${i}];
-        return { id: item.id, html: item.html, svgs: item.svgs };
+        return { id: item.id, html: item.html, svgs: item.svgs, rasterImgs: item.rasterImgs || [] };
     `)
     turns.push(t)
 }
@@ -578,19 +645,33 @@ if (meta.missing.length) {
     console.log(`unmatched sub-message ids (typically preambles inside captured turns): ${meta.missing.join(', ')}`)
 }
 
-const shouldExtract = extractMode === 'always' || (extractMode === 'auto' && meta.totalSvgs > 0)
-if (shouldExtract && meta.totalSvgs > 0) {
-    const svgDir = join(outDir, `${baseName}-graphics`)
-    mkdirSync(svgDir, { recursive: true })
-    let count = 0
+const allRasterImgs = turns.flatMap(t => t.rasterImgs || [])
+const shouldExtract = extractMode === 'always' || (extractMode === 'auto' && (meta.totalSvgs > 0 || allRasterImgs.length > 0))
+if (shouldExtract && (meta.totalSvgs > 0 || allRasterImgs.length > 0)) {
+    const gfxDir = join(outDir, `${baseName}-graphics`)
+    mkdirSync(gfxDir, { recursive: true })
+    let svgCount = 0
     for (const turn of turns) {
         for (const dataUrl of turn.svgs) {
-            count++
+            svgCount++
             const comma = dataUrl.indexOf(',')
             const raw = comma === -1 ? '' : decodeURIComponent(dataUrl.slice(comma + 1))
-            const svgPath = join(svgDir, `${String(count).padStart(2, '0')}.svg`)
+            const svgPath = join(gfxDir, `${String(svgCount).padStart(2, '0')}.svg`)
             writeFileSync(svgPath, raw, 'utf8')
         }
     }
-    console.log(`extracted ${count} standalone SVGs to ${svgDir}`)
+    let rasterCount = 0
+    const seenRaster = new Set()
+    for (const dataUrl of allRasterImgs) {
+        const m = dataUrl.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/)
+        if (!m) continue
+        const sig = `${m[1]}:${m[2].length}:${m[2].slice(0, 64)}`
+        if (seenRaster.has(sig)) continue
+        seenRaster.add(sig)
+        rasterCount++
+        const ext = m[1].replace('jpeg', 'jpg').replace('svg+xml', 'svg')
+        const imgPath = join(gfxDir, `image-${String(rasterCount).padStart(2, '0')}.${ext}`)
+        writeFileSync(imgPath, Buffer.from(m[2], 'base64'))
+    }
+    console.log(`extracted ${svgCount} standalone SVGs and ${rasterCount} standalone raster images to ${gfxDir}`)
 }
